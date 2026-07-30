@@ -37,6 +37,7 @@ type GazelleHost struct {
 
 	// Metadata about rules being generated. May be pre-configured, potentially loaded from *.star etc
 	kinds           map[string]plugin.RuleKind
+	loads           []plugin.LoadInfo
 	sourceRuleKinds *treeset.Set[string]
 
 	// Lazy loaded from plugins
@@ -48,6 +49,7 @@ type GazelleHost struct {
 var _ gazelleLanguage.Language = (*GazelleHost)(nil)
 var _ gazelleLanguage.ModuleAwareLanguage = (*GazelleHost)(nil)
 var _ plugin.PluginHost = (*GazelleHost)(nil)
+var _ plugin.PluginLoadHost = (*GazelleHost)(nil)
 
 func NewLanguage(plugins ...string) gazelleLanguage.Language {
 	l := &GazelleHost{
@@ -206,6 +208,12 @@ func (h *GazelleHost) AddKind(k plugin.RuleKind) {
 	h.gazelleLoadInfo = nil
 }
 
+func (h *GazelleHost) AddLoad(load plugin.LoadInfo) {
+	BazelLog.Infof("Load added: %q", load.From)
+	h.loads = append(h.loads, load)
+	h.gazelleLoadInfo = nil
+}
+
 func (h *GazelleHost) Kinds() map[string]rule.KindInfo {
 	if h.gazelleKindInfo == nil {
 		h.gazelleKindInfo = make(map[string]rule.KindInfo, len(h.kinds))
@@ -241,20 +249,20 @@ func (h *GazelleHost) Loads() []rule.LoadInfo {
 
 func (h *GazelleHost) ApparentLoads(moduleToApparentName func(string) string) []rule.LoadInfo {
 	if h.gazelleLoadInfo == nil {
-		h.gazelleLoadInfo = make([]rule.LoadInfo, 0, len(h.kinds))
+		h.gazelleLoadInfo = make([]rule.LoadInfo, 0, len(h.kinds)+len(h.loads))
 
 		loads := make(map[string]*rule.LoadInfo)
 
-		for name, r := range h.kinds {
-			if r.From == "" {
-				continue
+		addLoad := func(fromLabel string, symbols []string, invalidLabelMessage string) {
+			if fromLabel == "" {
+				return
 			}
 
-			from, err := label.Parse(r.From)
+			from, err := label.Parse(fromLabel)
 			if err != nil {
-				BazelLog.Errorf("Failed to parse label %q: %v", r.From, err)
-				fmt.Printf("Invalid rule 'From' label %q: %v", r.From, err)
-				continue
+				BazelLog.Errorf("Failed to parse load label %q: %v", fromLabel, err)
+				fmt.Printf("%s %q: %v", invalidLabelMessage, fromLabel, err)
+				return
 			}
 
 			// Map external repo names to apparent names
@@ -270,15 +278,31 @@ func (h *GazelleHost) ApparentLoads(moduleToApparentName func(string) string) []
 			if loads[fromStr] == nil {
 				loads[fromStr] = &rule.LoadInfo{
 					Name:    fromStr,
-					Symbols: make([]string, 0, 1),
+					Symbols: make([]string, 0, len(symbols)),
 					After:   []string{},
 				}
 			}
 
-			loads[fromStr].Symbols = append(loads[fromStr].Symbols, name)
+			loads[fromStr].Symbols = append(loads[fromStr].Symbols, symbols...)
 		}
 
-		for _, load := range loads {
+		for name, kind := range h.kinds {
+			addLoad(kind.From, []string{name}, "Invalid rule 'From' label")
+		}
+		for _, load := range h.loads {
+			addLoad(load.From, load.Symbols, "Invalid gazelle_load label")
+		}
+
+		loadLabels := make([]string, 0, len(loads))
+		for loadLabel := range loads {
+			loadLabels = append(loadLabels, loadLabel)
+		}
+		slices.Sort(loadLabels)
+
+		for _, loadLabel := range loadLabels {
+			load := loads[loadLabel]
+			slices.Sort(load.Symbols)
+			load.Symbols = slices.Compact(load.Symbols)
 			h.gazelleLoadInfo = append(h.gazelleLoadInfo, *load)
 		}
 	}

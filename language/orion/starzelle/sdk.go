@@ -76,6 +76,143 @@ func registerGazelleRuleKind(t *starlark.Thread, b *starlark.Builtin, args starl
 	return starlark.None, err
 }
 
+func registerGazelleLoad(t *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var from starlark.String
+	var symbols *starlark.List
+
+	err := starlark.UnpackArgs(
+		"gazelle_load",
+		args,
+		kwargs,
+		"from_label", &from,
+		"symbols", &symbols,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	loadSymbols, err := starUtils.ReadStringList(symbols)
+	if err != nil {
+		return nil, err
+	}
+
+	err = t.Local(proxyStateKey).(*starzelleState).addLoad(from.GoString(), loadSymbols)
+	return starlark.None, err
+}
+
+func readExpressionValue(value starlark.Value) (any, error) {
+	result, err := plugin.ReadTargetAttributeValue(value)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateExpressionImports(result, false); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func validateExpressionImports(value any, withinList bool) error {
+	switch value := value.(type) {
+	case plugin.TargetImport:
+		if !withinList {
+			return fmt.Errorf("aspect.Import is only supported as an item in a list inside generated expressions")
+		}
+	case plugin.CallExpression:
+		for _, arg := range value.Args {
+			if err := validateExpressionImports(arg, false); err != nil {
+				return err
+			}
+		}
+		for _, arg := range value.Kwargs {
+			if err := validateExpressionImports(arg, false); err != nil {
+				return err
+			}
+		}
+	case plugin.ConcatExpression:
+		for _, item := range value.Values {
+			if err := validateExpressionImports(item, false); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, item := range value {
+			if err := validateExpressionImports(item, true); err != nil {
+				return err
+			}
+		}
+	case map[string]any:
+		for _, item := range value {
+			if err := validateExpressionImports(item, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func newCall(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var function starlark.String
+	var starArgs *starlark.List
+	var starKwargs *starlark.Dict
+
+	err := starlark.UnpackArgs(
+		"Call",
+		args,
+		kwargs,
+		"function", &function,
+		"args?", &starArgs,
+		"kwargs?", &starKwargs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if function.GoString() == "" {
+		return nil, fmt.Errorf("Call function cannot be empty")
+	}
+
+	callArgs := []any{}
+	if starArgs != nil {
+		callArgs, err = starUtils.ReadList(starArgs, readExpressionValue)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	callKwargs := map[string]any{}
+	if starKwargs != nil {
+		callKwargs, err = starUtils.ReadMap2(starKwargs, readExpressionValue)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return plugin.CallExpression{
+		Function: function.GoString(),
+		Args:     callArgs,
+		Kwargs:   callKwargs,
+	}, nil
+}
+
+func newConcat(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if len(kwargs) != 0 {
+		return nil, fmt.Errorf("Concat does not accept keyword arguments")
+	}
+	if len(args) < 2 {
+		return nil, fmt.Errorf("Concat requires at least two values")
+	}
+
+	values := make([]any, 0, len(args))
+	for _, value := range args {
+		result, err := readExpressionValue(value)
+		if err != nil {
+			return nil, err
+		}
+		values = append(values, result)
+	}
+
+	return plugin.ConcatExpression{Values: values}, nil
+}
+
 func alwaysMatchExpr(string) bool {
 	return true
 }
@@ -570,6 +707,9 @@ var aspectModule = starUtils.CreateModule(
 		"register_rule_kind":           deprecatedRegisterRuleKind,
 		"orion_extension":              registerOrionPlugin,
 		"gazelle_rule_kind":            registerGazelleRuleKind,
+		"gazelle_load":                 registerGazelleLoad,
+		"Call":                         newCall,
+		"Concat":                       newConcat,
 		"AstQuery":                     newAstQuery,
 		"RegexQuery":                   newRegexQuery,
 		"RawQuery":                     newRawQuery,

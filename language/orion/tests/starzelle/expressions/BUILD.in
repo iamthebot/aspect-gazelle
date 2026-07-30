@@ -1,0 +1,7 @@
+load("@deps-test//my:helpers.bzl", "all_deps")
+load("@deps-test//my:rules.bzl", "x_lib")
+
+x_lib(
+    name = "example",
+    deps = all_deps(normal = True) + [":stale"],
+)

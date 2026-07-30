@@ -275,9 +275,10 @@ func (host *GazelleHost) applyPluginAction(args gazelleLanguage.GenerateArgs, pl
 }
 
 type attributeValue struct {
-	singleton bool
-	values    []interface{}
-	imports   []plugin.TargetImport
+	singleton  bool
+	values     []interface{}
+	imports    []plugin.TargetImport
+	expression any
 }
 
 func convertPluginTargetDeclaration(pkg string, pluginId plugin.PluginId, target plugin.TargetDeclaration) (*gazelleRule.Rule, map[string]*attributeValue) {
@@ -290,6 +291,18 @@ func convertPluginTargetDeclaration(pkg string, pluginId plugin.PluginId, target
 	targetRule.SetPrivateAttr(targetAttrValues, ruleAttrs)
 
 	for attr, val := range target.Attrs {
+		if expression, isExpression := normalizePluginExpression(pkg, val); isExpression {
+			imports := collectPluginExpressionImports(expression)
+			printableExpression, _ := stripPluginExpressionImports(expression)
+			ruleAttrs[attr] = &attributeValue{
+				singleton:  true,
+				imports:    imports,
+				expression: expression,
+			}
+			targetRule.SetAttr(attr, printableExpression)
+			continue
+		}
+
 		attrValue, attrImports, isArray := convertPluginAttribute(pkg, val)
 
 		// TODO: verify 'attr' is resolveable if len(attrImports) > 0
@@ -365,6 +378,131 @@ func convertPluginAttribute(pkg string, val interface{}) ([]interface{}, []plugi
 	}
 
 	return []interface{}{val}, nil, false
+}
+
+func normalizePluginExpression(pkg string, val any) (any, bool) {
+	switch val.(type) {
+	case plugin.CallExpression, plugin.ConcatExpression:
+		return normalizePluginExpressionValue(pkg, val), true
+	default:
+		return nil, false
+	}
+}
+
+func normalizePluginExpressionValue(pkg string, val any) any {
+	switch val := val.(type) {
+	case plugin.CallExpression:
+		args := make([]any, 0, len(val.Args))
+		for _, arg := range val.Args {
+			args = append(args, normalizePluginExpressionValue(pkg, arg))
+		}
+		kwargs := make(map[string]any, len(val.Kwargs))
+		for name, arg := range val.Kwargs {
+			kwargs[name] = normalizePluginExpressionValue(pkg, arg)
+		}
+		return plugin.CallExpression{
+			Function: val.Function,
+			Args:     args,
+			Kwargs:   kwargs,
+		}
+	case plugin.ConcatExpression:
+		values := make([]any, 0, len(val.Values))
+		for _, value := range val.Values {
+			values = append(values, normalizePluginExpressionValue(pkg, value))
+		}
+		return plugin.ConcatExpression{Values: values}
+	case []any:
+		values := make([]any, 0, len(val))
+		for _, value := range val {
+			values = append(values, normalizePluginExpressionValue(pkg, value))
+		}
+		return values
+	case map[string]any:
+		values := make(map[string]any, len(val))
+		for name, value := range val {
+			values[name] = normalizePluginExpressionValue(pkg, value)
+		}
+		return values
+	case plugin.Label:
+		return gazelleLabel.New(val.Repo, val.Pkg, val.Name).Rel("", pkg)
+	default:
+		return val
+	}
+}
+
+func collectPluginExpressionImports(val any) []plugin.TargetImport {
+	var imports []plugin.TargetImport
+
+	switch val := val.(type) {
+	case plugin.TargetImport:
+		imports = append(imports, val)
+	case plugin.CallExpression:
+		imports = append(imports, collectPluginExpressionImports(val.Args)...)
+		imports = append(imports, collectPluginExpressionImports(val.Kwargs)...)
+	case plugin.ConcatExpression:
+		imports = append(imports, collectPluginExpressionImports(val.Values)...)
+	case []any:
+		for _, value := range val {
+			imports = append(imports, collectPluginExpressionImports(value)...)
+		}
+	case map[string]any:
+		for _, value := range val {
+			imports = append(imports, collectPluginExpressionImports(value)...)
+		}
+	}
+
+	return imports
+}
+
+func stripPluginExpressionImports(val any) (any, bool) {
+	switch val := val.(type) {
+	case plugin.TargetImport:
+		return nil, false
+	case plugin.CallExpression:
+		args := make([]any, 0, len(val.Args))
+		for _, arg := range val.Args {
+			if value, keep := stripPluginExpressionImports(arg); keep {
+				args = append(args, value)
+			}
+		}
+		kwargs := make(map[string]any, len(val.Kwargs))
+		for name, arg := range val.Kwargs {
+			if value, keep := stripPluginExpressionImports(arg); keep {
+				kwargs[name] = value
+			}
+		}
+		return plugin.CallExpression{
+			Function: val.Function,
+			Args:     args,
+			Kwargs:   kwargs,
+		}, true
+	case plugin.ConcatExpression:
+		values := make([]any, 0, len(val.Values))
+		for _, item := range val.Values {
+			if value, keep := stripPluginExpressionImports(item); keep {
+				values = append(values, value)
+			}
+		}
+		return plugin.ConcatExpression{Values: values}, true
+	case []any:
+		values := make([]any, 0, len(val))
+		for _, item := range val {
+			if value, keep := stripPluginExpressionImports(item); keep {
+				values = append(values, value)
+			}
+		}
+		return values, true
+	case map[string]any:
+		values := make(map[string]any, len(val))
+		for name, item := range val {
+			if value, keep := stripPluginExpressionImports(item); keep {
+				values[name] = value
+			}
+		}
+		return values, true
+	default:
+		return val, true
+	}
 }
 
 func computeQueriesCacheKey(queries plugin.NamedQueries) string {

@@ -115,7 +115,8 @@ func readSymbol(v starlark.Value) (Symbol, error) {
 	return s, nil
 }
 
-func readTargetAttributeValue(v starlark.Value) (any, error) {
+// ReadTargetAttributeValue converts a Starlark target attribute into its Go representation.
+func ReadTargetAttributeValue(v starlark.Value) (any, error) {
 	// Types that are both starlark.Value and plugin.*
 	switch v := v.(type) {
 	case TargetImport:
@@ -124,7 +125,11 @@ func readTargetAttributeValue(v starlark.Value) (any, error) {
 		return v, nil
 	case TargetSource:
 		return v, nil
+	case CallExpression:
+		return v, nil
+	case ConcatExpression:
+		return v, nil
 	}
 
-	return starUtils.ReadRecurse(v, readTargetAttributeValue)
+	return starUtils.ReadRecurse(v, ReadTargetAttributeValue)
 }

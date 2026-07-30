@@ -61,6 +61,26 @@ func (s *starzelleState) addKind(_ *starlark.Thread, name starlark.String, attri
 	return nil
 }
 
+func (s *starzelleState) addLoad(from string, symbols []string) error {
+	if from == "" {
+		return fmt.Errorf("gazelle_load from cannot be empty")
+	}
+	if len(symbols) == 0 {
+		return fmt.Errorf("gazelle_load symbols cannot be empty")
+	}
+
+	host, ok := s.host.(plugin.PluginLoadHost)
+	if !ok {
+		return fmt.Errorf("orion host does not support gazelle_load")
+	}
+
+	host.AddLoad(plugin.LoadInfo{
+		From:    from,
+		Symbols: symbols,
+	})
+	return nil
+}
+
 func (s *starzelleState) addPlugin(t *starlark.Thread, pluginId starlark.String, properties *starlark.Dict, prepare, analyze, declare *starlark.Function) error {
 	var pluginProperties map[string]plugin.Property
 	var err error

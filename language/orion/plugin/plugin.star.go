@@ -367,7 +367,7 @@ func addTarget(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tupl
 
 	var attrs map[string]any
 	if starAttrs != nil {
-		attrs, err = starUtils.ReadMap2(starAttrs, readTargetAttributeValue)
+		attrs, err = starUtils.ReadMap2(starAttrs, ReadTargetAttributeValue)
 		if err != nil {
 			return nil, err
 		}

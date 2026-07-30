@@ -4,6 +4,8 @@ go_library(
     name = "plugin",
     srcs = [
         "database.go",
+        "expression.bzl.go",
+        "expression.star.go",
         "plugin.bzl.go",
         "plugin.go",
         "plugin.star.go",

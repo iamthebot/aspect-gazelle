@@ -142,6 +142,26 @@ func (re *GazelleHost) Resolve(c *config.Config, ix *resolve.RuleIndex, rc *repo
 			continue
 		}
 
+		if attrValue.expression != nil {
+			values, err := re.resolveExpressionValue(
+				c,
+				ix,
+				pluginId,
+				attrValue.expression,
+				from,
+			)
+			if err != nil {
+				common.ImportErrorf(c, "Resolution Error: %v", err)
+				continue
+			}
+			if len(values) != 1 {
+				common.ImportErrorf(c, "Resolution Error: expression attribute %q on %s resolved to %d values", attr, r.Name(), len(values))
+				continue
+			}
+			r.SetAttr(attr, values[0])
+			continue
+		}
+
 		importLabels, err := re.resolveImports(c, ix, pluginId, attrValue.imports, from)
 		if err != nil {
 			common.ImportErrorf(c, "Resolution Error: %v", err)
@@ -173,6 +193,130 @@ func (re *GazelleHost) Resolve(c *config.Config, ix *resolve.RuleIndex, rc *repo
 				r.DelAttr(attr)
 			}
 		}
+	}
+}
+
+func (re *GazelleHost) resolveExpressionValue(
+	c *config.Config,
+	ix *resolve.RuleIndex,
+	pluginId plugin.PluginId,
+	value any,
+	from label.Label,
+) ([]any, error) {
+	switch value := value.(type) {
+	case plugin.TargetImport:
+		resolutionType, resolved, err := re.resolveImport(c, ix, pluginId, value, from)
+		if err != nil {
+			return nil, err
+		}
+		if resolutionType == Resolution_NotFound {
+			if value.Optional {
+				return nil, nil
+			}
+			return nil, fmt.Errorf(
+				"Import %q (provider %q) from %q is an unknown dependency",
+				value.Id,
+				value.Provider,
+				value.From,
+			)
+		}
+		if resolutionType == Resolution_Native || resolutionType == Resolution_None {
+			return nil, nil
+		}
+
+		labels := common.NewLabelSet(from)
+		for i := range resolved {
+			labels.Add(&resolved[i])
+		}
+
+		values := make([]any, 0, labels.Size())
+		for resolvedLabel := range labels.Labels() {
+			values = append(values, resolvedLabel)
+		}
+		return values, nil
+
+	case plugin.CallExpression:
+		args := make([]any, 0, len(value.Args))
+		for _, arg := range value.Args {
+			resolved, err := re.resolveExpressionValue(c, ix, pluginId, arg, from)
+			if err != nil {
+				return nil, err
+			}
+			if len(resolved) != 1 {
+				return nil, fmt.Errorf("Call argument resolved to %d values, expected 1", len(resolved))
+			}
+			args = append(args, resolved[0])
+		}
+
+		kwargs := make(map[string]any, len(value.Kwargs))
+		for name, arg := range value.Kwargs {
+			resolved, err := re.resolveExpressionValue(c, ix, pluginId, arg, from)
+			if err != nil {
+				return nil, err
+			}
+			if len(resolved) != 1 {
+				return nil, fmt.Errorf("Call keyword argument %q resolved to %d values, expected 1", name, len(resolved))
+			}
+			kwargs[name] = resolved[0]
+		}
+
+		return []any{plugin.CallExpression{
+			Function: value.Function,
+			Args:     args,
+			Kwargs:   kwargs,
+		}}, nil
+
+	case plugin.ConcatExpression:
+		values := make([]any, 0, len(value.Values))
+		for _, item := range value.Values {
+			resolved, err := re.resolveExpressionValue(c, ix, pluginId, item, from)
+			if err != nil {
+				return nil, err
+			}
+			if len(resolved) != 1 {
+				return nil, fmt.Errorf("Concat value resolved to %d values, expected 1", len(resolved))
+			}
+			values = append(values, resolved[0])
+		}
+		return []any{plugin.ConcatExpression{Values: values}}, nil
+
+	case []any:
+		values := make([]any, 0, len(value))
+		seenLabels := make(map[label.Label]bool)
+		for _, item := range value {
+			resolved, err := re.resolveExpressionValue(c, ix, pluginId, item, from)
+			if err != nil {
+				return nil, err
+			}
+			for _, resolvedValue := range resolved {
+				resolvedLabel, isLabel := resolvedValue.(label.Label)
+				if isLabel && seenLabels[resolvedLabel] {
+					continue
+				}
+				if isLabel {
+					seenLabels[resolvedLabel] = true
+				}
+				values = append(values, resolvedValue)
+			}
+		}
+		return []any{values}, nil
+
+	case map[string]any:
+		values := make(map[string]any, len(value))
+		for name, item := range value {
+			resolved, err := re.resolveExpressionValue(c, ix, pluginId, item, from)
+			if err != nil {
+				return nil, err
+			}
+			if len(resolved) != 1 {
+				return nil, fmt.Errorf("map value %q resolved to %d values, expected 1", name, len(resolved))
+			}
+			values[name] = resolved[0]
+		}
+		return []any{values}, nil
+
+	default:
+		return []any{value}, nil
 	}
 }
 

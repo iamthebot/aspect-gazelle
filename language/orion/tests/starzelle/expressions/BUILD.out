@@ -1,0 +1,17 @@
+load("@deps-test//my:helpers.bzl", "aliases", "all_deps", "metadata")
+load("@deps-test//my:rules.bzl", "x_lib")
+
+x_lib(
+    name = "example",
+    aliases = aliases(),
+    metadata = metadata(
+        "crate",
+        enabled = True,
+    ),
+    deps = all_deps(normal = True) + [
+        ":dependency",
+        "//dep:lib",
+    ],
+)
+
+x_lib(name = "dependency")

@@ -16,6 +16,11 @@ type PluginHost interface {
 	AddPlugin(plugin Plugin)
 }
 
+// PluginLoadHost is implemented by hosts that accept explicit BUILD-file loads.
+type PluginLoadHost interface {
+	AddLoad(load LoadInfo)
+}
+
 // TODO: change the interface into a factory method (at least in starzelle)
 type Plugin interface {
 	// Static plugin metadata
@@ -44,6 +49,12 @@ type RuleKind struct {
 
 	// RegisteredFrom is the orion plugin file that called gazelle_rule_kind.
 	RegisteredFrom string
+}
+
+// LoadInfo describes helper symbols an Orion plugin references in generated BUILD files.
+type LoadInfo struct {
+	From    string
+	Symbols []string
 }
 
 // Subset of the bazel-gazelle rule.KindInfo. See bazel-gazelle for details.

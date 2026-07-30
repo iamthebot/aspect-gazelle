@@ -1,0 +1,55 @@
+"Exercises structured expressions and explicit BUILD-file loads."
+
+aspect.gazelle_rule_kind("x_lib", {
+    "From": "@deps-test//my:rules.bzl",
+    "ResolveAttrs": ["deps"],
+})
+
+aspect.gazelle_load(
+    from_label = "@deps-test//my:helpers.bzl",
+    symbols = [
+        "aliases",
+        "all_deps",
+        "metadata",
+    ],
+)
+
+def declare(ctx):
+    ctx.targets.add(
+        name = "example",
+        kind = "x_lib",
+        attrs = {
+            "aliases": aspect.Call(function = "aliases"),
+            "deps": aspect.Concat(
+                aspect.Call(
+                    function = "all_deps",
+                    kwargs = {"normal": True},
+                ),
+                [
+                    aspect.Import(
+                        id = "dependency",
+                        provider = "x",
+                    ),
+                    aspect.Label(pkg = "dep", name = "lib"),
+                ],
+            ),
+            "metadata": aspect.Call(
+                function = "metadata",
+                args = ["crate"],
+                kwargs = {"enabled": True},
+            ),
+        },
+    )
+    ctx.targets.add(
+        name = "dependency",
+        kind = "x_lib",
+        symbols = [aspect.Symbol(
+            id = "dependency",
+            provider = "x",
+        )],
+    )
+
+aspect.orion_extension(
+    id = "expressions-test",
+    declare = declare,
+)
